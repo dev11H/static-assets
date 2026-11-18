@@ -1,0 +1,29 @@
+{
+  "_comment": "Edit this file to change a downloadable model. Pin every url to a Hugging Face commit, never main. CI downloads each file, computes sha256 and size, mirrors it as a release asset, signs manifest.json and publishes it. See README.md.",
+  "models": [
+    {
+      "id": "moonshine-base-encoder",
+      "kind": "asr",
+      "filename": "encoder_model.onnx",
+      "url": "https://huggingface.co/onnx-community/moonshine-base-ONNX/resolve/b1e9b6aae3c3c7298f10c3798393fdf38e8fbbad/onnx/encoder_model.onnx"
+    },
+    {
+      "id": "moonshine-base-decoder",
+      "kind": "asr",
+      "filename": "decoder_model.onnx",
+      "url": "https://huggingface.co/onnx-community/moonshine-base-ONNX/resolve/b1e9b6aae3c3c7298f10c3798393fdf38e8fbbad/onnx/decoder_model.onnx"
+    },
+    {
+      "id": "moonshine-base-tokenizer",
+      "kind": "asr",
+      "filename": "tokenizer.json",
+      "url": "https://huggingface.co/onnx-community/moonshine-base-ONNX/resolve/b1e9b6aae3c3c7298f10c3798393fdf38e8fbbad/tokenizer.json"
+    },
+    {
+      "id": "minilm-l6-v2",
+      "kind": "embedding",
+      "filename": "all-MiniLM-L6-v2.onnx",
+      "url": "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/onnx/model.onnx"
+    }
+  ]
+}

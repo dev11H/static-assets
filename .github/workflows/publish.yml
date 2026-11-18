@@ -1,0 +1,63 @@
+name: Publish signed manifest
+
+# Builds manifest.json from sources.json: downloads every pinned Hugging Face
+# file, computes sha256 and size, signs with models-k1 (secret MODELS_K1) and
+# publishes a release whose assets are manifest.json plus a mirror copy of
+# every file. The app reads
+# https://github.com/scomm-public/static-assets/releases/latest/download/manifest.json
+on:
+  push:
+    branches: [main]
+    paths:
+      - sources.json
+      - scripts/manifest.py
+      - keys/**
+      - .github/workflows/publish.yml
+  workflow_dispatch:
+
+concurrency:
+  group: publish-manifest
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Name this release
+        run: |
+          version="$(date -u +%Y.%m.%d).${GITHUB_RUN_NUMBER}"
+          echo "MANIFEST_VERSION=$version" >> "$GITHUB_ENV"
+          echo "TAG=manifest-$version" >> "$GITHUB_ENV"
+
+      - name: Download files and build the manifest
+        run: |
+          python3 scripts/manifest.py build sources.json out "$MANIFEST_VERSION" \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+
+      - name: Sign the manifest
+        env:
+          MODELS_K1: ${{ secrets.MODELS_K1 }}
+        run: python3 scripts/manifest.py sign out/manifest.unsigned.json out/manifest.json keys/models-k1.public.pem
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat out/manifest.json
+          gh release create "$TAG" out/manifest.json out/files/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Static assets $MANIFEST_VERSION" \
+            --notes "Signed manifest built from sources.json at ${GITHUB_SHA}." \
+            --latest
+
+      - name: Check the published release
+        run: |
+          curl -fsSL -o published.json \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/manifest.json"
+          python3 scripts/manifest.py check published.json keys/models-k1.public.pem

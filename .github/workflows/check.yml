@@ -1,0 +1,25 @@
+name: Check published files
+
+# Weekly: verifies the latest manifest's signature and that every Hugging Face
+# url and release mirror still serves the exact bytes it lists. A failure
+# means downloads in the app would fail; fix sources.json and republish.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check the latest release
+        run: |
+          curl -fsSL -o manifest.json \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/manifest.json"
+          python3 scripts/manifest.py check manifest.json keys/models-k1.public.pem
