@@ -5,18 +5,19 @@ The Scomm app verifies manifest.json against the models-k1 public key it
 carries (keys/models-k1.public.pem), so the canonical form below must match
 the app's `ModelSignature.canonicalUnsignedManifestJson` exactly.
 
-  build  <sources.json> <out-dir> <manifest-version> <mirror-base-url>
+  build  <sources.json> <out-dir> <manifest-version>
          Downloads every source url, checks it against Hugging Face's
-         X-Linked-ETag when present, writes the files to <out-dir>/files/
-         and an unsigned <out-dir>/manifest.unsigned.json. Each model gets
-         its Hugging Face url plus a mirror under <mirror-base-url>.
+         X-Linked-ETag when present, and writes an unsigned
+         <out-dir>/manifest.unsigned.json with each file's one url, size
+         and SHA-256. The files themselves are not kept or re-hosted.
   sign   <unsigned.json> <signed.json> <public-key.pem>
-         Signs with the private key in $MODELS_K1 (a PEM, or JSON
-         {"keyId": ..., "privateKey": PEM}) and verifies the result with
-         the public key before writing it.
+         Signs the manifest, and each model's file name, size and SHA-256
+         on its own, with the private key in $MODELS_K1 (a PEM, or JSON
+         {"keyId": ..., "privateKey": PEM}); verifies everything with the
+         public key before writing it.
   check  <manifest.json> <public-key.pem>
-         Verifies the signature, then downloads every url and mirror and
-         compares size and sha256. Exits non-zero on any mismatch.
+         Verifies the signatures, then downloads every url and compares
+         size and sha256. Exits non-zero on any mismatch.
 
 Needs Python 3.9+ and OpenSSL 3 on PATH; no third-party packages.
 """
@@ -34,6 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 PAYLOAD_PREFIX = "scomm-static-assets-v1"
+FILE_PAYLOAD_PREFIX = "scomm-static-asset-file-v1"
 DEFAULT_KEY_ID = "models-k1"
 ALLOWED_FILENAMES = {
     "encoder_model.onnx",
@@ -69,8 +71,6 @@ def canonical_unsigned(manifest):
             "sha256": m["sha256"].lower(),
             "url": m["url"],
         }
-        if m.get("mirrors"):
-            entry["mirrors"] = list(m["mirrors"])
         root["models"].append(entry)
     return canonical_json(root)
 
@@ -78,6 +78,36 @@ def canonical_unsigned(manifest):
 def signing_payload(key_id, manifest):
     digest = hashlib.sha256(canonical_unsigned(manifest).encode("utf-8")).hexdigest()
     return f"{PAYLOAD_PREFIX}\x00{key_id}\x00{digest}".encode("utf-8")
+
+
+def file_payload(key_id, model):
+    """What each model's own signature covers: its file name, size and hash.
+    The app checks it against the bytes it downloaded before using them."""
+    return (
+        f"{FILE_PAYLOAD_PREFIX}\x00{key_id}\x00{model['filename']}"
+        f"\x00{model['sha256'].lower()}\x00{model['bytes']}"
+    ).encode("utf-8")
+
+
+def ed25519_sign(key_path, payload):
+    with tempfile.TemporaryDirectory() as tmp:
+        payload_path = Path(tmp) / "payload"
+        payload_path.write_bytes(payload)
+        return openssl("pkeyutl", "-sign", "-inkey", str(key_path), "-rawin", "-in", str(payload_path))
+
+
+def ed25519_verify(public_pem_path, payload, signature_b64):
+    with tempfile.TemporaryDirectory() as tmp:
+        payload_path = Path(tmp) / "payload"
+        sig_path = Path(tmp) / "sig"
+        payload_path.write_bytes(payload)
+        sig_path.write_bytes(base64.b64decode(signature_b64))
+        result = subprocess.run(
+            ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", public_pem_path,
+             "-rawin", "-in", str(payload_path), "-sigfile", str(sig_path)],
+            capture_output=True,
+        )
+        return result.returncode == 0
 
 
 def fetch(url, dest=None, attempts=4):
@@ -128,11 +158,10 @@ def hf_linked_etag(url):
     return etag if len(etag) == 64 else None
 
 
-def build(sources_path, out_dir, manifest_version, mirror_base):
+def build(sources_path, out_dir, manifest_version):
     sources = json.loads(Path(sources_path).read_text(encoding="utf-8"))
     out = Path(out_dir)
-    files = out / "files"
-    files.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
     seen = set()
     models = []
     for src in sources["models"]:
@@ -147,7 +176,7 @@ def build(sources_path, out_dir, manifest_version, mirror_base):
         if "/resolve/main/" in url:
             raise SystemExit(f"[ERROR] {model_id}: pin the url to a commit, not main")
         print(f"Downloading {model_id}: {url}")
-        sha, size = fetch(url, files / filename)
+        sha, size = fetch(url)
         etag = hf_linked_etag(url)
         if etag and etag != sha:
             raise SystemExit(f"[ERROR] {model_id}: sha256 {sha} != Hugging Face {etag}")
@@ -157,7 +186,6 @@ def build(sources_path, out_dir, manifest_version, mirror_base):
             "kind": src["kind"],
             "filename": filename,
             "url": url,
-            "mirrors": [f"{mirror_base.rstrip('/')}/{filename}"],
             "sha256": sha,
             "bytes": size,
         })
@@ -194,21 +222,16 @@ def openssl(*args, data=None):
 
 
 def verify_signature(manifest, public_pem_path):
+    """The manifest signature and, when present, every model's own one."""
     key_id = manifest.get("signatureKeyId")
     if manifest.get("signatureAlgorithm") != "Ed25519" or not key_id:
         return False
-    payload = signing_payload(key_id, manifest)
-    with tempfile.TemporaryDirectory() as tmp:
-        payload_path = Path(tmp) / "payload"
-        sig_path = Path(tmp) / "sig"
-        payload_path.write_bytes(payload)
-        sig_path.write_bytes(base64.b64decode(manifest["signature"]))
-        result = subprocess.run(
-            ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", public_pem_path,
-             "-rawin", "-in", str(payload_path), "-sigfile", str(sig_path)],
-            capture_output=True,
-        )
-        return result.returncode == 0
+    if not ed25519_verify(public_pem_path, signing_payload(key_id, manifest), manifest["signature"]):
+        return False
+    for m in manifest["models"]:
+        if "signature" in m and not ed25519_verify(public_pem_path, file_payload(key_id, m), m["signature"]):
+            return False
+    return True
 
 
 def sign(unsigned_path, signed_path, public_pem_path):
@@ -218,9 +241,9 @@ def sign(unsigned_path, signed_path, public_pem_path):
         key_path = Path(tmp) / "key.pem"
         key_path.write_text(pem, encoding="utf-8")
         os.chmod(key_path, 0o600)
-        payload_path = Path(tmp) / "payload"
-        payload_path.write_bytes(signing_payload(key_id, manifest))
-        signature = openssl("pkeyutl", "-sign", "-inkey", str(key_path), "-rawin", "-in", str(payload_path))
+        signature = ed25519_sign(key_path, signing_payload(key_id, manifest))
+        for m in manifest["models"]:
+            m["signature"] = base64.b64encode(ed25519_sign(key_path, file_payload(key_id, m))).decode("ascii")
     manifest["signatureKeyId"] = key_id
     manifest["signatureAlgorithm"] = "Ed25519"
     manifest["signature"] = base64.b64encode(signature).decode("ascii")
@@ -237,12 +260,12 @@ def check(manifest_path, public_pem_path):
     if not verify_signature(manifest, public_pem_path):
         problems.append("signature does not verify")
     for m in manifest["models"]:
-        for url in [m["url"], *m.get("mirrors", [])]:
-            sha, size = fetch(url)
-            ok = sha == m["sha256"] and size == m["bytes"]
-            print(f"{'OK  ' if ok else 'FAIL'} {m['id']}: {url}")
-            if not ok:
-                problems.append(f"{m['id']}: {url} gave {size} bytes sha256 {sha}")
+        url = m["url"]
+        sha, size = fetch(url)
+        ok = sha == m["sha256"] and size == m["bytes"]
+        print(f"{'OK  ' if ok else 'FAIL'} {m['id']}: {url}")
+        if not ok:
+            problems.append(f"{m['id']}: {url} gave {size} bytes sha256 {sha}")
     if problems:
         print("\n".join(f"[ERROR] {p}" for p in problems), file=sys.stderr)
         raise SystemExit(1)
@@ -253,7 +276,7 @@ def main(argv):
     if len(argv) < 2:
         raise SystemExit(__doc__)
     cmd, args = argv[1], argv[2:]
-    if cmd == "build" and len(args) == 4:
+    if cmd == "build" and len(args) == 3:
         build(*args)
     elif cmd == "sign" and len(args) == 3:
         sign(*args)

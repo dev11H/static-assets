@@ -1,7 +1,7 @@
 name: Check published files
 
-# Weekly: verifies the latest manifest's signature and that every Hugging Face
-# url and release mirror still serves the exact bytes it lists. A failure
+# Weekly: verifies the latest manifest's signatures and that every Hugging
+# Face url still serves the exact bytes it lists. A failure
 # means downloads in the app would fail; fix sources.json and republish.
 on:
   schedule:

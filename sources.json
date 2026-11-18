@@ -1,5 +1,5 @@
 {
-  "_comment": "Edit this file to change a downloadable model. Pin every url to a Hugging Face commit, never main. CI downloads each file, computes sha256 and size, mirrors it as a release asset, signs manifest.json and publishes it. See README.md.",
+  "_comment": "Edit this file to change a downloadable model. Pin every url to a Hugging Face commit, never main. CI downloads each file, computes sha256 and size, signs manifest.json (and each entry) and publishes it. Each file has exactly this one download link. See README.md.",
   "models": [
     {
       "id": "moonshine-base-encoder",

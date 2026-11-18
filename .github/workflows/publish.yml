@@ -1,9 +1,9 @@
 name: Publish signed manifest
 
 # Builds manifest.json from sources.json: downloads every pinned Hugging Face
-# file, computes sha256 and size, signs with models-k1 (secret MODELS_K1) and
-# publishes a release whose assets are manifest.json plus a mirror copy of
-# every file. The app reads
+# file, computes sha256 and size, signs the manifest and each file entry with
+# models-k1 (secret MODELS_K1) and publishes a release holding only
+# manifest.json. Files are not re-hosted: each has one link. The app reads
 # https://github.com/scomm-public/static-assets/releases/latest/download/manifest.json
 on:
   push:
@@ -37,8 +37,7 @@ jobs:
 
       - name: Download files and build the manifest
         run: |
-          python3 scripts/manifest.py build sources.json out "$MANIFEST_VERSION" \
-            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          python3 scripts/manifest.py build sources.json out "$MANIFEST_VERSION"
 
       - name: Sign the manifest
         env:
@@ -50,7 +49,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat out/manifest.json
-          gh release create "$TAG" out/manifest.json out/files/* \
+          gh release create "$TAG" out/manifest.json \
             --repo "$GITHUB_REPOSITORY" \
             --title "Static assets $MANIFEST_VERSION" \
             --notes "Signed manifest built from sources.json at ${GITHUB_SHA}." \

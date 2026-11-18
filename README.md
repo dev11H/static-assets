@@ -11,22 +11,24 @@ https://github.com/scomm-public/static-assets/releases/latest/download/manifest.
 ```
 
 It verifies the manifest's Ed25519 signature against the `models-k1` public
-key it also carries (`keys/models-k1.public.pem` here), then downloads each
-file from its Hugging Face URL, falling back to the mirror copy in the same
-release. A file is used only if its size and SHA-256 match the manifest. The
-app also ships the manifest it was built with, for when GitHub is unreachable.
+key it also carries (`keys/models-k1.public.pem` here). Each file then has
+exactly **one** download link, a Hugging Face URL pinned to a commit; there
+are no mirrors and no fallbacks. After downloading, the app checks the
+file's size and SHA-256 and the file entry's own signature against the bytes
+it actually received, and only then swaps it in for the previous file.
 
-No Scomm server is involved: the files live on Hugging Face and GitHub.
+No Scomm server is involved: the manifest is on GitHub, the files on Hugging
+Face. This repo does not re-host the files.
 
 ## Files
 
 | Path | What it is |
 |------|------------|
-| `sources.json` | The models: id, kind, file name and a Hugging Face URL **pinned to a commit**. No hashes; CI computes them. |
+| `sources.json` | The models: id, kind, file name and the one Hugging Face URL, **pinned to a commit**. No hashes; CI computes them. |
 | `keys/models-k1.public.pem` | Public key the app trusts. CI refuses to publish a manifest that does not verify with it. |
-| `scripts/manifest.py` | `build` (download, hash, mirror), `sign` and `check`. Python 3 + OpenSSL 3, no packages. |
-| `.github/workflows/publish.yml` | On a change to `sources.json` (or by hand): build, sign, publish a release and check it. |
-| `.github/workflows/check.yml` | Weekly: checks that every URL and mirror still serves the signed bytes. |
+| `scripts/manifest.py` | `build` (download and hash), `sign` and `check`. Python 3 + OpenSSL 3, no packages. |
+| `.github/workflows/publish.yml` | On a change to `sources.json` (or by hand): build, sign, publish a release holding `manifest.json`, then check it. |
+| `.github/workflows/check.yml` | Weekly: checks the signatures and that every URL still serves the signed bytes. |
 
 ## Changing a model
 
@@ -34,27 +36,28 @@ No Scomm server is involved: the files live on Hugging Face and GitHub.
 2. Edit `sources.json` with a URL like
    `https://huggingface.co/<owner>/<repo>/resolve/<commit>/<path>`. CI refuses
    `resolve/main`, which changes whenever the model owner pushes.
-3. Push to `main`. **Publish signed manifest** downloads the files, records
-   their size and SHA-256 (and checks them against Hugging Face's own hash),
-   uploads mirror copies, signs and publishes release `manifest-<date>.<run>`
-   as latest.
+3. Push to `main`. **Publish signed manifest** downloads each file, records
+   its size and SHA-256 (checked against Hugging Face's own hash), signs, and
+   publishes release `manifest-<date>.<run>` as latest.
 
 File names must be ones the app accepts: `encoder_model.onnx`,
 `decoder_model.onnx`, `tokenizer.json`, `all-MiniLM-L6-v2.onnx`.
 
-## Signing key
+## Signing
 
 Secret `MODELS_K1` holds the `models-k1` Ed25519 private key, either as a PEM
 (`-----BEGIN PRIVATE KEY-----`) or as JSON
 `{"keyId": "models-k1", "privateKey": "<PEM>"}`. Never commit it.
 
-Signed payload (UTF-8, no trailing newline):
+Two kinds of signature, both Ed25519 over UTF-8 with `\0` separators and no
+trailing newline:
 
-```
-scomm-static-assets-v1 \0 <signatureKeyId> \0 <sha256 of canonical manifest>
-```
+| Signature | Field | Payload |
+|-----------|-------|---------|
+| Manifest | top-level `signature` | `scomm-static-assets-v1 \0 <keyId> \0 <sha256 of canonical manifest>` |
+| Each file | `models[].signature` | `scomm-static-asset-file-v1 \0 <keyId> \0 <filename> \0 <sha256> \0 <bytes>` |
 
 The canonical manifest is compact JSON with sorted keys, models sorted by
 `id`, containing only `formatVersion`, `manifestVersion`, `updated_at` and,
-per model, `bytes`, `filename`, `id`, `kind`, `mirrors`, `sha256`, `url`. It
-must match the app's `ModelSignature.canonicalUnsignedManifestJson`.
+per model, `bytes`, `filename`, `id`, `kind`, `sha256`, `url`. It must match
+the app's `ModelSignature.canonicalUnsignedManifestJson`.
